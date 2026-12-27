@@ -931,7 +931,9 @@ class TmdbDetailViewModel : ViewModel() {
                 title = fullTitle,
                 url = url,
                 headers = resolved.headers,
-                danmaku = result.optString("danmaku"),
+                danmaku = result.optString("danmaku").ifBlank {
+                    result.optJSONObject("extra")?.optString("danmaku").orEmpty()
+                },
                 subtitle = subtitles.firstOrNull()?.url.orEmpty(),
                 externalSubtitles = subtitles,
                 poster = result.optString("pic").ifBlank {

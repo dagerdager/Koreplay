@@ -117,25 +117,59 @@ internal object NodeDanmakuApi {
         val body = DanmakuApi.httpGetString(searchUrl)
         val animes = JSONObject(body).optJSONArray("animes") ?: return null
         val target = episodeNumber(episodeName)
-        var fallback: Pair<JSONObject, JSONObject>? = null
+        val targetTitle = normalizeAnimeTitle(vodName)
+        if (targetTitle.isEmpty()) return null
+
+        // 第一轮：清洗后剧名精确相等的候选。指定了集号时必须在候选内命中该集，不能拿第 1 集顶包。
         for (i in 0 until animes.length()) {
             val anime = animes.optJSONObject(i) ?: continue
-            val episodes = anime.optJSONArray("episodes") ?: continue
-            if (episodes.length() == 0) continue
-            val episode = chooseEpisode(episodes, episodeName, target)
-            if (fallback == null) {
-                val first = episode ?: episodes.optJSONObject(0) ?: continue
-                fallback = anime to first
-            }
-            val title = anime.optString("animeTitle").trim()
-            if (title.isNotEmpty() && (title.contains(vodName) || vodName.contains(title))) {
-                val chosen = episode ?: episodes.optJSONObject(0) ?: continue
-                return loadV2Comment(address, sourceName, anime, chosen)
+            if (normalizeAnimeTitle(anime.optString("animeTitle")) != targetTitle) continue
+            val chosen = resolveTargetEpisode(anime, episodeName, target, allowFirstEpisode = target <= 0) ?: continue
+            val matched = loadV2Comment(address, sourceName, anime, chosen)
+            if (matched != null) return matched
+        }
+
+        // 第二轮：仅在指定集号时允许带季数等后缀的正片标题，排除剧场版/合集篇等衍生作品且必须命中目标集。
+        if (target > 0) {
+            for (i in 0 until animes.length()) {
+                val anime = animes.optJSONObject(i) ?: continue
+                val rawTitle = anime.optString("animeTitle")
+                if (!normalizeAnimeTitle(rawTitle).startsWith(targetTitle) || isDerivativeTitle(rawTitle)) continue
+                val chosen = resolveTargetEpisode(anime, episodeName, target, allowFirstEpisode = false) ?: continue
+                val matched = loadV2Comment(address, sourceName, anime, chosen)
+                if (matched != null) return matched
             }
         }
-        val selected = fallback ?: return null
-        return loadV2Comment(address, sourceName, selected.first, selected.second)
+        Log.i(TAG, "v2 no matching episode vod=$vodName episode=$episodeName target=$target")
+        return null
     }
+
+    private fun resolveTargetEpisode(
+        anime: JSONObject,
+        episodeName: String,
+        target: Int,
+        allowFirstEpisode: Boolean,
+    ): JSONObject? {
+        val episodes = anime.optJSONArray("episodes") ?: return null
+        if (episodes.length() == 0) return null
+        val episode = chooseEpisode(episodes, episodeName, target)
+        if (episode != null) return episode
+        return if (allowFirstEpisode) episodes.optJSONObject(0) else null
+    }
+
+    private fun normalizeAnimeTitle(raw: String): String {
+        val noBracket = raw.replace(Regex("\\(.*?\\)|（.*?）|【.*?】"), " ")
+        return noBracket.replace(Regex("\\s+from\\s+[a-z0-9_-]+\\s*$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("[^\\u4e00-\\u9fa5a-zA-Z0-9]"), "")
+            .trim()
+    }
+
+    private fun isDerivativeTitle(rawTitle: String): Boolean {
+        val text = rawTitle.lowercase()
+        return DERIVATIVE_TITLE_KEYWORDS.any { text.contains(it) }
+    }
+
+    private val DERIVATIVE_TITLE_KEYWORDS = listOf("剧场版", "合集", "番外", "特别篇", "总集", "先导", "预告", "ova", "movie")
 
     private fun loadV2Comment(address: String, sourceName: String, anime: JSONObject, episode: JSONObject): Match? {
         val id = episode.optString("episodeId").ifEmpty { episode.optString("id") }
